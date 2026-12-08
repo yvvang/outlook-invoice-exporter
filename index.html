@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b5cab">
+<title>Outlook PDF 批量导出</title>
+<script src="https://alcdn.msauth.net/browser/2.38.3/js/msal-browser.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:20px 14px 40px;max-width:760px;margin:auto;background:#f4f7fb;color:#172033;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+h1{font-size:24px;margin:10px 0}h2{font-size:18px;margin:0 0 10px}.card{background:#fff;border:1px solid #e1e8f0;border-radius:16px;padding:16px;margin:13px 0}
+p,li{line-height:1.55;color:#526174}.small{font-size:13px;color:#66758a}label{display:block;font-weight:650;margin:12px 0 6px}
+input{width:100%;padding:13px;border:1px solid #cbd5e1;border-radius:10px;font-size:16px}
+button,.download{border:0;border-radius:11px;padding:13px 15px;font-size:15px;font-weight:650;background:#0b5cab;color:#fff;min-height:46px;text-decoration:none;display:inline-flex;align-items:center;justify-content:center}
+button:disabled{opacity:.45}.secondary{background:#e9f0f7;color:#173653}.danger{background:#a32929}.row{display:flex;gap:9px;flex-wrap:wrap;margin-top:10px}.row>*{flex:1}
+.notice{background:#fff8e8;border:1px solid #f1dda9;border-radius:12px;padding:12px;font-size:13px;line-height:1.5;color:#654c16}
+.status{white-space:pre-wrap;overflow-wrap:anywhere;background:#f7f9fc;border-radius:10px;padding:12px;min-height:65px;font-size:13px;line-height:1.5}
+progress{width:100%;height:12px;accent-color:#0b5cab}.links a{display:block;margin:8px 0}.badge{display:inline-block;background:#e8f4ed;color:#17653a;padding:4px 9px;border-radius:99px;font-size:12px;font-weight:700}
+</style>
+</head>
+<body>
+<p><span class="badge">浏览器本地处理</span></p>
+<h1>Outlook PDF 批量导出器</h1>
+<p>连接个人 Outlook.com 邮箱，扫描可访问的邮件文件夹，提取 PDF 附件并在本机生成 ZIP，下载到 iPhone「文件」App。</p>
+
+<section class="card">
+<h2>1. 连接 Outlook</h2>
+<p class="small">先按随附 README 在 Microsoft 应用注册门户注册应用，并把 GitHub Pages 网页地址添加为 SPA 重定向 URI。</p>
+<label for="clientId">Application (client) ID</label>
+<input id="clientId" type="text" autocomplete="off" placeholder="粘贴 Client ID（GUID）">
+<div class="row"><button id="save" class="secondary">保存 ID</button><button id="connect">连接 Outlook</button></div>
+<p id="account" class="small">尚未连接。</p>
+</section>
+
+<section class="card">
+<h2>2. 扫描历史邮件</h2>
+<div class="notice">只申请 Mail.Read 只读邮件权限。程序会遍历邮箱可访问的普通及隐藏邮件文件夹，并逐页读取邮件。只提取文件名以 .pdf 结尾的普通附件，不会判断 PDF 是否一定是发票。不会发送、修改或删除邮件。请保持 Safari 页面在前台，扫描大邮箱可能耗时较长。</div>
+<div class="row"><button id="start" disabled>开始扫描</button><button id="stop" class="danger" disabled>停止扫描</button></div>
+<progress id="progress" value="0" max="1"></progress>
+<p id="counts" class="small">尚未开始。</p>
+<div id="status" class="status">等待连接 Outlook。</div>
+</section>
+
+<section class="card">
+<h2>3. 下载 ZIP 到手机</h2>
+<p class="small">每 30 个 PDF 生成一个 ZIP，内含 CSV 导出清单。扫描完成后点击下载，并在 iPhone 分享菜单中选择「存储到文件」。</p>
+<div id="downloads" class="links small">扫描完成后显示下载链接。</div>
+</section>
+
+<section class="card">
+<h2>隐私提示</h2>
+<ul class="small">
+<li>仅请求 delegated Mail.Read，不请求 Mail.Send、Mail.ReadWrite 或应用级权限。</li>
+<li>Client ID 是公开应用标识，不是密码；不要输入 Client Secret 或邮箱密码。</li>
+<li>邮件和附件在当前浏览器会话内处理，不会上传到 GitHub 仓库或本工具的服务器。</li>
+<li>GitHub Pages 网页源码是公开的；不要把邮件、附件、访问令牌或密码提交到仓库。</li>
+<li>本工具无法读取 PST 本地文件、永久删除邮件或独立的在线存档邮箱（若 Graph 未向该账号暴露）。</li>
+</ul>
+</section>
+<script>
+(()=>{
+const $=id=>document.getElementById(id), GRAPH="https://graph.microsoft.com/v1.0", SCOPE=["Mail.Read"], BATCH=30;
+let app=null,acct=null,stop=false,pdfs=[],errors=[],seenMsg=new Set(),seenAtt=new Set(),foldersDone=0,msgs=0,foldersTotal=0,urls=[];
+function say(s){$("status").textContent+=($("status").textContent?"\n":"")+s;$("status").scrollTop=$("status").scrollHeight}
+function counts(){$("counts").textContent=`文件夹 ${foldersDone}/${foldersTotal||"?"} · 邮件 ${msgs} 封 · PDF ${pdfs.length} 个 · 异常 ${errors.length} 条`}
+function safe(s){return String(s||"未命名").replace(/[\\/:*?"<>|]/g,"_").replace(/[\u0000-\u001f]/g,"_").replace(/\s+/g," ").trim().slice(0,90)||"未命名"}
+function date(s){if(!s)return"日期未知";let d=new Date(s);return isNaN(d)? "日期未知":d.toISOString().slice(0,10)}
+function size(n){let u=["B","KB","MB","GB"],i=0;while(n>=1024&&i<3){n/=1024;i++}return `${n.toFixed(i?1:0)} ${u[i]}`}
+function clientId(){let x=$("clientId").value.trim();if(!/^[0-9a-f-]{36}$/i.test(x))throw Error("请填写有效的 Client ID。");return x}
+function init(){app=new msal.PublicClientApplication({auth:{clientId:clientId(),authority:"https://login.microsoftonline.com/consumers",redirectUri:location.origin+location.pathname},cache:{cacheLocation:"sessionStorage"}})}
+async function token(){let r=await app.acquireTokenSilent({scopes:SCOPE,account:acct});return r.accessToken}
+async function get(url,blob=false){for(let i=0;i<5;i++){if(stop)throw Error("已请求停止");let t=await token(),r=await fetch(url,{headers:{Authorization:"Bearer "+t,Prefer:'IdType="ImmutableId"'}});if(r.ok)return blob?r.blob():r.json();if(r.status===429||r.status===503||r.status===504){await new Promise(ok=>setTimeout(ok,Math.min(Number(r.headers.get("Retry-After")||3),30)*1000));continue}throw Error(`Graph ${r.status}: ${(await r.text()).slice(0,220)}`)}throw Error("请求多次失败，请稍后重试")}
+async function pages(url){let out=[];while(url&&!stop){let d=await get(url);out.push(...(d.value||[]));url=d["@odata.nextLink"]||null}return out}
+async function connect(){try{if(!app)init();await app.initialize();let r=await app.handleRedirectPromise();if(r&&r.account)acct=r.account;else acct=app.getAllAccounts()[0]||null;if(!acct){await app.loginRedirect({scopes:SCOPE});return}$("account").textContent="已连接："+(acct.username||"Microsoft 个人账号");$("start").disabled=false;say("Microsoft 登录成功。")}catch(e){alert("连接失败："+e.message);say("连接失败："+e.message)}}
+async function listFolders(){let roots=await pages(`${GRAPH}/me/mailFolders?includeHiddenFolders=true&$top=100`),q=roots.map(f=>({...f,path:safe(f.displayName)})),out=[],seen=new Set();while(q.length&&!stop){let f=q.shift();if(seen.has(f.id))continue;seen.add(f.id);out.push(f);try{let children=await pages(`${GRAPH}/me/mailFolders/${encodeURIComponent(f.id)}/childFolders?includeHiddenFolders=true&$top=100`);children.forEach(c=>q.push({...c,path:f.path+"/"+safe(c.displayName)}))}catch(e){errors.push(`子文件夹 ${f.path}: ${e.message}`)}foldersTotal=out.length+q.length;counts()}foldersTotal=out.length;return out}
+async function scanFolder(f){let url=`${GRAPH}/me/mailFolders/${encodeURIComponent(f.id)}/messages?$select=id,subject,receivedDateTime,hasAttachments&$top=50`;while(url&&!stop){let d=await get(url);for(let m of d.value||[]){if(stop)break;if(seenMsg.has(m.id))continue;seenMsg.add(m.id);msgs++;if(!m.hasAttachments)continue;try{let atts=await pages(`${GRAPH}/me/messages/${encodeURIComponent(m.id)}/attachments?$top=100`);for(let a of atts){if(stop)break;let typ=(a["@odata.type"]||"").toLowerCase(),name=a.name||"attachment.pdf",key=m.id+"|"+a.id;if(!typ.includes("fileattachment")||a.isInline||!/\.pdf$/i.test(name)||seenAtt.has(key))continue;seenAtt.add(key);try{let b=await get(`${GRAPH}/me/messages/${encodeURIComponent(m.id)}/attachments/${encodeURIComponent(a.id)}/$value`,true);pdfs.push({blob:b,name,folder:f.path,subject:m.subject||"",date:m.receivedDateTime||""})}catch(e){errors.push(`附件 ${name}: ${e.message}`)}}}catch(e){errors.push(`读取附件 ${m.subject||m.id}: ${e.message}`)}counts()}url=d["@odata.nextLink"]||null}foldersDone++;$("progress").max=Math.max(1,foldersTotal);$("progress").value=foldersDone;counts()}
+async function makeZips(){let host=$("downloads");host.innerHTML="";if(!pdfs.length){host.textContent="没有找到 PDF 附件。";return}let chunks=[];for(let i=0;i<pdfs.length;i+=BATCH)chunks.push(pdfs.slice(i,i+BATCH));let used=new Set();for(let i=0;i<chunks.length;i++){say(`正在生成 ZIP ${i+1}/${chunks.length}……`);let z=new JSZip(),rows=[["文件路径","邮件日期","主题","文件夹","原附件名","字节数"]];for(let p of chunks[i]){let folder=p.folder.split("/").map(safe).join("/"),base=`${date(p.date)}_${safe(p.subject)}_${safe(p.name)}`,path=`PDF/${folder}/${base}`,n=2;while(used.has(path)){path=`PDF/${folder}/${date(p.date)}_${safe(p.subject)}_${n++}_${safe(p.name)}`}used.add(path);z.file(path,p.blob);rows.push([path,p.date,p.subject,p.folder,p.name,p.blob.size])}z.file("导出清单.csv","\uFEFF"+rows.map(r=>r.map(v=>'"'+String(v??"").replace(/"/g,'""')+'"').join(",")).join("\r\n"));let blob=await z.generateAsync({type:"blob",compression:"STORE"}),u=URL.createObjectURL(blob);urls.push(u);let a=document.createElement("a");a.href=u;a.download=`Outlook_PDF_${i+1}_of_${chunks.length}.zip`;a.className="download";a.textContent=`下载第 ${i+1} 包（${chunks[i].length} 个 PDF，${size(blob.size)}）`;host.appendChild(a)}if(errors.length){let u=URL.createObjectURL(new Blob([errors.join("\n")],{type:"text/plain"}));urls.push(u);let a=document.createElement("a");a.href=u;a.download="导出异常记录.txt";a.className="download";a.textContent=`下载异常记录（${errors.length} 条）`;host.appendChild(a)}say(`完成：邮件 ${msgs} 封，PDF ${pdfs.length} 个，异常 ${errors.length} 条。`)}
+async function run(){stop=false;pdfs=[];errors=[];seenMsg=new Set();seenAtt=new Set();msgs=foldersDone=foldersTotal=0;urls.forEach(URL.revokeObjectURL);urls=[];$("downloads").textContent="扫描中……";$("start").disabled=true;$("stop").disabled=false;$("status").textContent="正在读取邮箱文件夹……";try{let fs=await listFolders();foldersTotal=fs.length;say(`找到 ${fs.length} 个文件夹。`);for(let f of fs){if(stop)break;say("扫描："+f.path);try{await scanFolder(f)}catch(e){errors.push(`${f.path}: ${e.message}`)}}say(stop?"扫描已停止。":"所有可访问文件夹扫描完毕。");await makeZips()}catch(e){say("扫描中断："+e.message);alert("扫描中断："+e.message)}finally{$("start").disabled=!acct;$("stop").disabled=true;counts()}}
+$("save").onclick=()=>{try{localStorage.setItem("outlookExporterClientId",clientId());alert("已保存到此浏览器。")}catch(e){alert(e.message)}};
+$("connect").onclick=connect;$("start").onclick=run;$("stop").onclick=()=>{stop=true;say("已请求停止。")};
+$("clientId").value=localStorage.getItem("outlookExporterClientId")||"";
+})();
+</script>
+</body></html>
